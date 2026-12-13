@@ -2,7 +2,6 @@ local JSON = require("json")
 local http = require("socket.http")
 local https = require("ssl.https")
 local ltn12 = require("ltn12")
-local mime = require("mime")
 local socketutil = require("socketutil")
 local Crypto = require("crypto")
 local ok_sha2, sha2 = pcall(require, "ffi/sha2")
@@ -127,53 +126,6 @@ function Client:getJSON(url, opts)
     if not body then return nil, err, headers end
     local data, jerr = decode_json(body,headers)
     return data, jerr, headers
-end
-
--- A deliberately small WebDAV client used only for the optional reading
--- progress JSON file. PUT commonly returns 201 or 204, so accept every 2xx.
-function Client:webdavRequest(method, url, username, password, body)
-    url=tostring(url or "")
-    if url=="" then return nil,"WebDAV 文件地址为空" end
-    local sink={}
-    local auth=mime.b64(tostring(username or "")..":"..tostring(password or "")):gsub("%s+","")
-    local headers={
-        ["User-Agent"]="KOReader-JJWXC/0.4.65",
-        ["Accept"]="application/json",
-        ["Accept-Encoding"]="identity",
-        ["Authorization"]="Basic "..auth,
-    }
-    if body~=nil then
-        body=tostring(body)
-        headers["Content-Type"]="application/json; charset=utf-8"
-        headers["Content-Length"]=tostring(#body)
-    end
-    local transport=url:match("^https://") and https or http
-    socketutil:set_timeout(20,45)
-    local request={url=url,method=method or "GET",headers=headers,sink=ltn12.sink.table(sink)}
-    if body~=nil then request.source=ltn12.source.string(body) end
-    local called,result,code,resp_headers,status=pcall(transport.request,request)
-    socketutil:reset_timeout()
-    if not called then return nil,tostring(result) end
-    code=tonumber(code)
-    if code and code>=200 and code<300 then return table.concat(sink),nil,code,resp_headers end
-    if code==404 then return nil,"not_found",code,resp_headers end
-    return nil,"HTTP "..tostring(code or "?").." "..tostring(status or ""),code,resp_headers
-end
-
-function Client:webdavGetJSON(url, username, password)
-    local body,err,code=self:webdavRequest("GET",url,username,password)
-    if not body then return nil,err,code end
-    local ok,data=pcall(JSON.decode,body)
-    if not ok or type(data)~="table" then return nil,"云端进度 JSON 解析失败",code end
-    return data,nil,code
-end
-
-function Client:webdavPutJSON(url, username, password, data)
-    local ok,body=pcall(JSON.encode,data)
-    if not ok then return nil,"进度 JSON 生成失败" end
-    local _,err,code=self:webdavRequest("PUT",url,username,password,body)
-    if err then return nil,err,code end
-    return true,nil,code
 end
 
 -- Login returns one of:
@@ -523,7 +475,7 @@ function Client:getAllParagraphComments(novel_id, chapter_id, force)
         local headers={
             ["versionCode"]=version,["version-code"]=version,["source"]="android",
             ["versiontype"]="reading",
-            ["User-Agent"]="JINJIANG-Android/"..version.." KOReader-JJWXC/0.4.65",
+            ["User-Agent"]="JINJIANG-Android/"..version.." KOReader-JJWXC/0.4.66",
             ["Referer"]="http://android.jjwxc.net/?v="..version,
             ["Accept-Encoding"]="identity",
             ["Content-Type"]="application/x-www-form-urlencoded",
@@ -565,7 +517,7 @@ function Client:getParagraphSwitchDiagnostic(novel_id)
         .."&novelid="..urlencode(novel_id)
         .."&setting_type=author_paragraph_comment_switch"
     return self:getJSON(url,{headers={
-        ["User-Agent"]="Mozilla/5.0 KOReader-JJWXC/0.4.65",
+        ["User-Agent"]="Mozilla/5.0 KOReader-JJWXC/0.4.66",
         ["Referer"]="https://www.jjwxc.net/onebook.php?novelid="..urlencode(novel_id),
         ["Accept-Encoding"]="identity",
     }})
@@ -579,7 +531,7 @@ function Client:getParagraphCommentSummaryDiagnostic(novel_id, chapter_id)
     local params="versionCode=489&novelid="..urlencode(novel_id).."&chapterid="..urlencode(chapter_id)
     if self.token~="" then params=params.."&token="..urlencode(self.token) end
     local headers={
-        ["User-Agent"]="Mozilla/5.0 KOReader-JJWXC/0.4.65",
+        ["User-Agent"]="Mozilla/5.0 KOReader-JJWXC/0.4.66",
         ["Referer"]="https://www.jjwxc.net/onebook.php?novelid="..urlencode(novel_id).."&chapterid="..urlencode(chapter_id),
         ["Accept-Encoding"]="identity",
         ["versionCode"]="489",
@@ -600,7 +552,7 @@ function Client:getParagraphComments(novel_id, chapter_id, paragraph_id, sort_mo
         .."&offset="..tostring(offset).."&limit="..tostring(limit)
     if self.token~="" then url=url.."&token="..urlencode(self.token) end
     local data,err=self:getJSON(url,{headers={
-        ["User-Agent"]="Mozilla/5.0 KOReader-JJWXC/0.4.65",
+        ["User-Agent"]="Mozilla/5.0 KOReader-JJWXC/0.4.66",
         ["Referer"]="https://www.jjwxc.net/onebook.php?novelid="..urlencode(novel_id).."&chapterid="..urlencode(chapter_id),
         ["Accept-Encoding"]="identity",
         ["versionCode"]="489",

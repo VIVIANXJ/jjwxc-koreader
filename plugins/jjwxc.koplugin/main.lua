@@ -56,7 +56,7 @@ local function invalidate_simpleui_book_cache()
 end
 
 local JJ = WidgetContainer:extend{ name="jjwxc", is_doc_only=false }
-local PLUGIN_VERSION = "0.4.65"
+local PLUGIN_VERSION = "0.4.66"
 
 local function msg(text, timeout)
     UIManager:show(InfoMessage:new{ text=tostring(text), timeout=timeout })
@@ -92,9 +92,6 @@ function JJ:init()
     self.auto_prefetch_next_comments=self.settings:readSetting("auto_prefetch_next_comments",false)==true
     self.comment_min_likes=tonumber(self.settings:readSetting("comment_min_likes",0)) or 0
     self.comment_sort_by_likes=self.settings:readSetting("comment_sort_by_likes",false)==true
-    self.webdav_url=self.settings:readSetting("webdav_url","") or ""
-    self.webdav_username=self.settings:readSetting("webdav_username","") or ""
-    self.webdav_password=self.settings:readSetting("webdav_password","") or ""
     self._comment_prefetch_attempted={}
     self.chapter_lists={}
     self.novel_meta={}
@@ -177,9 +174,6 @@ function JJ:onDispatcherRegisterActions()
     Dispatcher:registerAction("jjwxc_open_epub", {
         category="none", event="JJWXCOpenEpub", title="晋江：打开本书离线 EPUB", reader=true,
     })
-    Dispatcher:registerAction("jjwxc_sync_progress", {
-        category="none", event="JJWXCSyncProgress", title="晋江：同步当前阅读进度", reader=true,
-    })
 end
 
 function JJ:onJJWXCShowShelf()
@@ -248,9 +242,6 @@ function JJ:onJJWXCOpenEpub()
     self:openOfflineEpub(ctx.novel_id,ctx.book)
     return true
 end
-function JJ:onJJWXCSyncProgress()
-    self:syncCurrentProgress(); return true
-end
 function JJ:save()
     self.settings:saveSetting("token",self.token)
     self.settings:saveSetting("account",self.account)
@@ -259,9 +250,6 @@ function JJ:save()
     self.settings:saveSetting("paragraph_drafts",self.paragraph_drafts)
     self.settings:saveSetting("comment_min_likes",self.comment_min_likes)
     self.settings:saveSetting("comment_sort_by_likes",self.comment_sort_by_likes)
-    self.settings:saveSetting("webdav_url",self.webdav_url)
-    self.settings:saveSetting("webdav_username",self.webdav_username)
-    self.settings:saveSetting("webdav_password",self.webdav_password)
     self.settings:flush()
 end
 
@@ -328,7 +316,6 @@ function JJ:addToMainMenu(menu_items)
                 local likes=tonumber(self.comment_min_likes) or 0
                 return "段评筛选 / 排序："..(likes>0 and ("赞≥"..likes) or "全部")
             end,callback=function() self:showCommentFilterSettings() end},
-            {text="☁  跨设备阅读进度",callback=function() self:showProgressSyncMenu() end},
             {text="↻  从缓存重建本章段评标记",callback=function()
                 if self:backendReady() then self:rebuildCurrentHtmlCommentsFromCache(true) end
             end, enabled_func=function() return self:getCurrentChapterContext()~=nil end},
@@ -397,167 +384,6 @@ function JJ:showCommentFilterSettings()
             {{text="关闭",callback=function() UIManager:close(dialog) end}},
         }
     }
-    UIManager:show(dialog)
-end
-
-function JJ:captureCurrentChapterProgress(ctx)
-    ctx=ctx or self:getCurrentChapterContext()
-    if not ctx then return nil end
-    local page,total=1,1
-    local rolling=self.ui and self.ui.rolling
-    page=tonumber(rolling and rolling.current_page) or page
-    if self.ui and self.ui.document and self.ui.document.getPageCount then
-        local ok,value=pcall(function() return self.ui.document:getPageCount() end)
-        if ok then total=tonumber(value) or total end
-    end
-    local chapter_percent=total>1 and ((page-1)/(total-1)*100) or 0
-    local current=self.progress[tostring(ctx.novel_id)] or {}
-    current.chapter_id=tostring(ctx.chapter_id)
-    current.chapter_title=ctx.title or current.chapter_title
-    current.book=ctx.book or current.book
-    current.author=ctx.author or current.author
-    current.percent=self:chapterProgressPercent(ctx.novel_id,ctx.chapter_id)
-    current.chapter_percent=math.max(0,math.min(100,chapter_percent))
-    current.updated=os.time()
-    self.progress[tostring(ctx.novel_id)]=current
-    self:save()
-    return current
-end
-
-function JJ:applyChapterPercent(percent)
-    percent=math.max(0,math.min(100,tonumber(percent) or 0))
-    local rolling=self.ui and self.ui.rolling
-    local document=self.ui and self.ui.document
-    if not rolling or not document or not document.getPageCount then return false end
-    local ok,total=pcall(function() return document:getPageCount() end)
-    total=ok and tonumber(total) or nil
-    if not total or total<1 then return false end
-    local page=math.max(1,math.min(total,math.floor(1+(total-1)*percent/100+0.5)))
-    if rolling.onGotoPage then
-        pcall(function() rolling:onGotoPage(page) end)
-        return true
-    end
-    return false
-end
-
-function JJ:applyCloudProgress(novel_id,remote)
-    local chapter_id=tostring(remote.chapter_id or "")
-    if chapter_id=="" then msg("云端进度缺少章节号。") return end
-    local ctx=self:getCurrentChapterContext()
-    local function apply_when_ready(attempt)
-        local nowctx=self:getCurrentChapterContext()
-        if nowctx and tostring(nowctx.novel_id)==tostring(novel_id)
-                and tostring(nowctx.chapter_id)==chapter_id then
-            self:applyChapterPercent(remote.chapter_percent)
-            self.progress[tostring(novel_id)]=remote
-            self:save()
-            msg("已切换到云端进度：\n"..tostring(remote.chapter_title or ("第 "..chapter_id.." 章"))
-                .." · 章内 "..string.format("%.0f%%",tonumber(remote.chapter_percent) or 0),3)
-        elseif attempt<5 then
-            UIManager:scheduleIn(0.8,function() apply_when_ready(attempt+1) end)
-        end
-    end
-    if ctx and tostring(ctx.chapter_id)==chapter_id then apply_when_ready(1); return end
-    self:openChapter(novel_id,chapter_id,remote.book or (ctx and ctx.book) or "晋江小说",
-        remote.chapter_title or ("第 "..chapter_id.." 章"),remote.author or (ctx and ctx.author) or "")
-    UIManager:scheduleIn(0.8,function() apply_when_ready(1) end)
-end
-
-function JJ:putProgressDocument(document,success_text)
-    self:runOnline(function()
-        local ok,err=self.client:webdavPutJSON(self.webdav_url,self.webdav_username,self.webdav_password,document)
-        if ok then msg(success_text or "阅读进度已上传。",3)
-        else msg("阅读进度上传失败：\n"..tostring(err)) end
-    end)
-end
-
-function JJ:syncCurrentProgress()
-    if self.webdav_url=="" then self:promptProgressSyncSettings(); return end
-    local ctx=self:getCurrentChapterContext()
-    if not ctx then msg("请先打开晋江在线 HTML 正文，再同步当前进度。") return end
-    local local_progress=self:captureCurrentChapterProgress(ctx)
-    self:runOnline(function()
-        msg("正在读取云端进度…",1)
-        local cloud,err,code=self.client:webdavGetJSON(self.webdav_url,self.webdav_username,self.webdav_password)
-        if not cloud and code==404 then cloud={version=1,books={}} end
-        if not cloud then msg("云端进度读取失败：\n"..tostring(err)); return end
-        cloud.version=1; cloud.books=type(cloud.books)=="table" and cloud.books or {}
-        local nid=tostring(ctx.novel_id)
-        local remote=cloud.books[nid]
-        if type(remote)~="table" then
-            cloud.books[nid]=local_progress
-            self:putProgressDocument(cloud,"云端没有这本书，已上传当前进度。")
-            return
-        end
-        local same=tostring(remote.chapter_id)==tostring(local_progress.chapter_id)
-            and math.abs((tonumber(remote.chapter_percent) or 0)-(tonumber(local_progress.chapter_percent) or 0))<1
-        if same then msg("本机与云端进度已经一致。",3); return end
-        local dialog
-        local local_text=tostring(local_progress.chapter_title or local_progress.chapter_id)
-            .." · "..string.format("%.0f%%",tonumber(local_progress.chapter_percent) or 0)
-        local remote_text=tostring(remote.chapter_title or remote.chapter_id)
-            .." · "..string.format("%.0f%%",tonumber(remote.chapter_percent) or 0)
-        dialog=ButtonDialog:new{
-            title="发现不同的阅读进度\n本机："..local_text.."\n云端："..remote_text,
-            buttons={
-                {{text="使用云端进度",callback=function()
-                    UIManager:close(dialog); self:applyCloudProgress(nid,remote)
-                end}},
-                {{text="用本机覆盖云端",callback=function()
-                    UIManager:close(dialog); cloud.books[nid]=local_progress
-                    self:putProgressDocument(cloud,"已用本机进度更新云端。")
-                end}},
-                {{text="取消",callback=function() UIManager:close(dialog) end}},
-            }
-        }
-        UIManager:show(dialog)
-    end)
-end
-
-function JJ:promptProgressSyncSettings()
-    local url_dialog
-    url_dialog=InputDialog:new{
-        title="跨设备进度 · WebDAV 文件地址",
-        input=self.webdav_url or "",
-        description="请输入完整 JSON 文件地址，例如：https://服务器/目录/jjwxc-progress.json",
-        buttons={{
-            {text="取消",callback=function() UIManager:close(url_dialog) end},
-            {text="下一步",is_enter_default=true,callback=function()
-                local url=util.trim(url_dialog:getInputText() or "")
-                if not url:match("^https?://") then msg("请输入以 http:// 或 https:// 开头的完整地址。") return end
-                UIManager:close(url_dialog)
-                local user_dialog
-                user_dialog=InputDialog:new{title="WebDAV 用户名",input=self.webdav_username or "",buttons={{
-                    {text="取消",callback=function() UIManager:close(user_dialog) end},
-                    {text="下一步",is_enter_default=true,callback=function()
-                        local username=user_dialog:getInputText() or ""; UIManager:close(user_dialog)
-                        local pass_dialog
-                        pass_dialog=InputDialog:new{title="WebDAV 密码",input="",input_type="password",
-                            description="密码只保存在本机 KOReader 设置中；同步文件不包含晋江 token、正文或段评。",buttons={{
-                            {text="取消",callback=function() UIManager:close(pass_dialog) end},
-                            {text="保存并同步",is_enter_default=true,callback=function()
-                                self.webdav_url=url; self.webdav_username=username
-                                self.webdav_password=pass_dialog:getInputText() or ""
-                                self:save(); UIManager:close(pass_dialog); self:syncCurrentProgress()
-                            end},
-                        }}}
-                        UIManager:show(pass_dialog); pass_dialog:onShowKeyboard()
-                    end},
-                }}}
-                UIManager:show(user_dialog); user_dialog:onShowKeyboard()
-            end},
-        }}
-    }
-    UIManager:show(url_dialog); url_dialog:onShowKeyboard()
-end
-
-function JJ:showProgressSyncMenu()
-    local dialog
-    dialog=ButtonDialog:new{title="跨设备阅读进度（WebDAV）",buttons={
-        {{text="立即同步当前书",callback=function() UIManager:close(dialog); self:syncCurrentProgress() end}},
-        {{text="设置 WebDAV",callback=function() UIManager:close(dialog); self:promptProgressSyncSettings() end}},
-        {{text="关闭",callback=function() UIManager:close(dialog) end}},
-    }}
     UIManager:show(dialog)
 end
 
@@ -1860,7 +1686,7 @@ function JJ:renderChapterData(novel_id,chapter_id,novel_title,chapter_title,auth
         self:updateStableBookMetadata(file,novel_title,author,pct)
         self:ensureStableBookCover(file,novel_meta and novel_meta.cover or "",book_dir)
         self.progress[tostring(novel_id)]={chapter_id=tostring(chapter_id),chapter_title=chapter_title,
-            book=novel_title,author=author,percent=pct,chapter_percent=0,updated=os.time()}
+            percent=pct,updated=os.time()}
         self:save()
 
         -- Remove old per-chapter history entries before returning to Simple UI.
@@ -2419,7 +2245,6 @@ end
 function JJ:onCloseDocument()
     local ctx=self:getCurrentChapterContext()
     if ctx then
-        self:captureCurrentChapterProgress(ctx)
         local pr=self.progress[tostring(ctx.novel_id)] or {}
         local pct=tonumber(pr.percent) or 0
         -- The HTML only contains one chapter, but Simple UI/KOReader history
@@ -2969,7 +2794,7 @@ function JJ:refreshCurrentParagraphIndex()
 end
 
 function JJ:showHelp()
-    msg([[JJWXC for KOReader v0.4.65
+    msg([[JJWXC for KOReader v0.4.66
 
 • “晋江文学城”现在是标准 KOReader 插件菜单项，不依赖 Simple UI。
 • 主菜单优先加载；网络、段评、HTML 或 Simple UI 出错时，整个插件不会再消失。
@@ -3039,8 +2864,9 @@ function JJ:showHelp()
 • v0.4.61 修正 CREngine 链接解析：支持从 KPW3 返回的 xpointer 中识别 jjwxc-note，不再要求链接前带 #，从而取得章节和段落编号并打开弹窗。
 • v0.4.62 修复 KPW3 在线 HTML 在 ReaderReady 回调中反复打开同一文件、约每两秒闪屏一次的问题；加入 Kindle 专用的同文件同章节重载锁，Kobo 路径保持不变。
 • v0.4.63 登录接口返回 6018“请校验验证码”时，不再直接判定登录失败；自动进入现有的手机/邮箱验证码发送与验证流程。
-• v0.4.64 可按点赞数筛选/排序段评；支持通过 WebDAV JSON 手动同步不同设备的章节与章内进度，冲突时由用户选择。
+• v0.4.64 新增按点赞数筛选和排序段评。
 • v0.4.65 修复 WebDAV 用户名窗口少一个闭合花括号导致整个插件无法加载的问题。
+• v0.4.66 移除 WebDAV 跨设备进度同步及其密码设置；保留段评点赞筛选和排序。
 • v0.4.31 支持晋江已购 VIP 章节的整包动态 DES 加密响应，并兼容未标记 encryptType 的正文二次加密。
 • 字体继续跟随 KOReader 当前字体，包括 Kobo 自定义字体。
 • 如果有异常，请打开“晋江文学城 → 调试信息”。
