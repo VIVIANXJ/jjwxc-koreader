@@ -56,7 +56,7 @@ local function invalidate_simpleui_book_cache()
 end
 
 local JJ = WidgetContainer:extend{ name="jjwxc", is_doc_only=false }
-local PLUGIN_VERSION = "0.4.61"
+local PLUGIN_VERSION = "0.4.62"
 
 local function msg(text, timeout)
     UIManager:show(InfoMessage:new{ text=tostring(text), timeout=timeout })
@@ -1638,22 +1638,44 @@ function JJ:renderChapterData(novel_id,chapter_id,novel_title,chapter_title,auth
         self:removeLegacyChapterEntries(novel_id,novel_title,file)
 
         local current=self.ui.document and self.ui.document.file or nil
+        local kindle_reload_key=tostring(file).."\0"..tostring(chapter_id)
+        local now=os.time()
+        -- KPW3 can emit ReaderReady again while the preceding HTML reload is
+        -- still settling.  That callback may rebuild this exact chapter and
+        -- recursively call reloadDocument, producing a two-second reopen/
+        -- full-refresh loop.  Suppress only an identical Kindle reload in a
+        -- short settling window; chapter changes have a different key and
+        -- Kobo keeps its original lifecycle unchanged.
+        local duplicate_kindle_reload=Device:isKindle()
+            and current==file
+            and self._kindle_html_reload_key==kindle_reload_key
+            and now-(tonumber(self._kindle_html_reload_at) or 0)<12
         if current==file and self.ui.reloadDocument then
-            self._switching_chapter=true
-            local before_reload=nil
-            if not preserve_position then
-                before_reload=function() self:clearStableChapterPosition(file) end
-            end
-            self.ui:reloadDocument(before_reload,true,function()
-                if open_at_end then
-                    self:forceChapterEnd(file)
-                elseif not preserve_position then
-                    self:forceChapterStart(file)
+            if not duplicate_kindle_reload then
+                if Device:isKindle() then
+                    self._kindle_html_reload_key=kindle_reload_key
+                    self._kindle_html_reload_at=now
                 end
-                UIManager:scheduleIn(1.0,function() self._switching_chapter=false end)
-            end)
+                self._switching_chapter=true
+                local before_reload=nil
+                if not preserve_position then
+                    before_reload=function() self:clearStableChapterPosition(file) end
+                end
+                self.ui:reloadDocument(before_reload,true,function()
+                    if open_at_end then
+                        self:forceChapterEnd(file)
+                    elseif not preserve_position then
+                        self:forceChapterStart(file)
+                    end
+                    UIManager:scheduleIn(1.0,function() self._switching_chapter=false end)
+                end)
+            end
         elseif self.ui.document then
             self:clearStableChapterPosition(file)
+            if Device:isKindle() then
+                self._kindle_html_reload_key=kindle_reload_key
+                self._kindle_html_reload_at=now
+            end
             self._switching_chapter=true
             self.ui:switchDocument(file)
             if open_at_end then self:forceChapterEnd(file) else self:forceChapterStart(file) end
@@ -2093,6 +2115,16 @@ function JJ:onReaderReady()
     if is_old_shell and nid and nid~="" then
         local pr=self.progress[tostring(nid)]
         if pr and pr.chapter_id then
+            local ready_key=tostring(file).."\0"..tostring(pr.chapter_id)
+            local now=os.time()
+            if Device:isKindle() and self._kindle_readerready_open_key==ready_key
+                    and now-(tonumber(self._kindle_readerready_open_at) or 0)<12 then
+                return
+            end
+            if Device:isKindle() then
+                self._kindle_readerready_open_key=ready_key
+                self._kindle_readerready_open_at=now
+            end
             UIManager:scheduleIn(0.15,function()
                 local current=self.ui and self.ui.document and self.ui.document.file or nil
                 if current==file then
@@ -2108,6 +2140,16 @@ function JJ:onReaderReady()
         local stable=self:bookShellPath(nid,book)
         if file~=stable then
             -- 这是旧版本遗留的“单章文件”：自动迁移到固定整本书文件。
+            local ready_key=tostring(file).."\0"..tostring(cid)
+            local now=os.time()
+            if Device:isKindle() and self._kindle_readerready_open_key==ready_key
+                    and now-(tonumber(self._kindle_readerready_open_at) or 0)<12 then
+                return
+            end
+            if Device:isKindle() then
+                self._kindle_readerready_open_key=ready_key
+                self._kindle_readerready_open_at=now
+            end
             UIManager:scheduleIn(0.15,function()
                 local current=self.ui and self.ui.document and self.ui.document.file or nil
                 if current==file then
@@ -2691,7 +2733,7 @@ function JJ:refreshCurrentParagraphIndex()
 end
 
 function JJ:showHelp()
-    msg([[JJWXC for KOReader v0.4.61
+    msg([[JJWXC for KOReader v0.4.62
 
 • “晋江文学城”现在是标准 KOReader 插件菜单项，不依赖 Simple UI。
 • 主菜单优先加载；网络、段评、HTML 或 Simple UI 出错时，整个插件不会再消失。
@@ -2759,6 +2801,7 @@ function JJ:showHelp()
 • v0.4.59 完整采用微读的 getLinkFromGes 识别层：Kindle 一识别到晋江段评链接就安排本地弹窗，覆盖绕过 onTap 的 KPW3 路径；仍保留自指向链接，避免事件落入翻页区。Kobo不安装该层。
 • v0.4.60 Kindle 的“调试信息”新增 EPUB 段评诊断，显示上下文、三层接管安装状态、最近点击层和 KOReader 实际链接字段；Kobo 调试内容不变。
 • v0.4.61 修正 CREngine 链接解析：支持从 KPW3 返回的 xpointer 中识别 jjwxc-note，不再要求链接前带 #，从而取得章节和段落编号并打开弹窗。
+• v0.4.62 修复 KPW3 在线 HTML 在 ReaderReady 回调中反复打开同一文件、约每两秒闪屏一次的问题；加入 Kindle 专用的同文件同章节重载锁，Kobo 路径保持不变。
 • v0.4.31 支持晋江已购 VIP 章节的整包动态 DES 加密响应，并兼容未标记 encryptType 的正文二次加密。
 • 字体继续跟随 KOReader 当前字体，包括 Kobo 自定义字体。
 • 如果有异常，请打开“晋江文学城 → 调试信息”。
