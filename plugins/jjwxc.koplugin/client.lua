@@ -164,8 +164,17 @@ function Client:login(account, password, verify_code, checktype)
         self.token = tostring(data.token)
         return {ok=true, token=self.token, message=data.message}
     end
-    if tostring(data.code or "") == "221003" and verify_code == "" then
-        return {need_verification=true, message=data.message or "晋江要求设备验证，请选择手机或邮箱接收验证码。"}
+    local response_code=tostring(data.code or "")
+    -- JJWXC currently uses both 221003 (new-device security check) and
+    -- 6018 ("请校验验证码") to request the same follow-up device code.
+    -- Route both through the existing phone/email verification UI instead of
+    -- presenting 6018 as an unrecoverable password failure.
+    if response_code == "221003" or response_code == "6018" then
+        return {
+            need_verification=true,
+            message=data.message or "晋江要求设备验证，请选择手机或邮箱接收验证码。",
+            code=response_code,
+        }
     end
     return {error=(data.message or ("登录失败（code="..tostring(data.code or "?").."）"))}
 end
@@ -466,7 +475,7 @@ function Client:getAllParagraphComments(novel_id, chapter_id, force)
         local headers={
             ["versionCode"]=version,["version-code"]=version,["source"]="android",
             ["versiontype"]="reading",
-            ["User-Agent"]="JINJIANG-Android/"..version.." KOReader-JJWXC/0.4.62",
+            ["User-Agent"]="JINJIANG-Android/"..version.." KOReader-JJWXC/0.4.63",
             ["Referer"]="http://android.jjwxc.net/?v="..version,
             ["Accept-Encoding"]="identity",
             ["Content-Type"]="application/x-www-form-urlencoded",
@@ -508,7 +517,7 @@ function Client:getParagraphSwitchDiagnostic(novel_id)
         .."&novelid="..urlencode(novel_id)
         .."&setting_type=author_paragraph_comment_switch"
     return self:getJSON(url,{headers={
-        ["User-Agent"]="Mozilla/5.0 KOReader-JJWXC/0.4.62",
+        ["User-Agent"]="Mozilla/5.0 KOReader-JJWXC/0.4.63",
         ["Referer"]="https://www.jjwxc.net/onebook.php?novelid="..urlencode(novel_id),
         ["Accept-Encoding"]="identity",
     }})
@@ -522,7 +531,7 @@ function Client:getParagraphCommentSummaryDiagnostic(novel_id, chapter_id)
     local params="versionCode=489&novelid="..urlencode(novel_id).."&chapterid="..urlencode(chapter_id)
     if self.token~="" then params=params.."&token="..urlencode(self.token) end
     local headers={
-        ["User-Agent"]="Mozilla/5.0 KOReader-JJWXC/0.4.62",
+        ["User-Agent"]="Mozilla/5.0 KOReader-JJWXC/0.4.63",
         ["Referer"]="https://www.jjwxc.net/onebook.php?novelid="..urlencode(novel_id).."&chapterid="..urlencode(chapter_id),
         ["Accept-Encoding"]="identity",
         ["versionCode"]="489",
@@ -543,7 +552,7 @@ function Client:getParagraphComments(novel_id, chapter_id, paragraph_id, sort_mo
         .."&offset="..tostring(offset).."&limit="..tostring(limit)
     if self.token~="" then url=url.."&token="..urlencode(self.token) end
     local data,err=self:getJSON(url,{headers={
-        ["User-Agent"]="Mozilla/5.0 KOReader-JJWXC/0.4.62",
+        ["User-Agent"]="Mozilla/5.0 KOReader-JJWXC/0.4.63",
         ["Referer"]="https://www.jjwxc.net/onebook.php?novelid="..urlencode(novel_id).."&chapterid="..urlencode(chapter_id),
         ["Accept-Encoding"]="identity",
         ["versionCode"]="489",
